@@ -363,14 +363,6 @@ async def verify_otp_reset(request: VerifyOTPResetRequest):
     return {"success": True, "message": "Password resettata con successo. Le password salvate sono state preservate."}
 
 
-@api_router.delete("/auth/reset")
-async def reset_all_data():
-    """Dangerous: wipe ALL users and entries."""
-    await db.users.delete_many({})
-    await db.password_entries.delete_many({})
-    await db.otp_codes.delete_many({})
-    return {"success": True, "message": "All data has been reset"}
-
 
 # ============ Password Entry Routes ============
 

@@ -17,7 +17,6 @@ interface AuthContextType {
   enableBiometric: () => Promise<void>;
   disableBiometric: () => Promise<void>;
   authenticateWithBiometric: () => Promise<void>;
-  resetAllData: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -134,32 +133,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMasterPassword(null);
     setIsAuthenticated(false);
     clearSession();
-  };
-
-  const resetAllData = async () => {
-    try {
-      await api.resetAllData();
-      // Clear all local state
-      setMasterPassword(null);
-      setIsAuthenticated(false);
-      setIsSetup(false);
-      setIsBiometricEnabled(false);
-      clearSession();
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.removeItem('pm_user_email');
-        }
-      } catch (_) {}
-      // Clear secure storage
-      try {
-        await storage.setItem('biometric_enabled', 'false');
-        await storage.secureSet('master_password', '');
-      } catch (e) {
-        console.error('Error clearing storage:', e);
-      }
-    } catch (error) {
-      throw error;
-    }
   };
 
   const enableBiometric = async () => {
@@ -284,8 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         checkSetup,
         enableBiometric,
         disableBiometric,
-        authenticateWithBiometric,
-        resetAllData
+        authenticateWithBiometric
       }}
     >
       {children}

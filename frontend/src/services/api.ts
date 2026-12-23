@@ -90,14 +90,6 @@ export const api = {
     return response.json();
   },
 
-  resetAllData: async () => {
-    const response = await fetch(`${API_URL}/auth/reset`, {
-      method: 'DELETE',
-    });
-    if (!response.ok) await parseError(response, 'Reset failed');
-    return response.json();
-  },
-
   getAllPasswords: async (email: string, masterPassword: string): Promise<PasswordEntry[]> => {
     const response = await fetch(
       `${API_URL}/passwords?email=${encodeURIComponent(email)}&master_password=${encodeURIComponent(masterPassword)}`,
