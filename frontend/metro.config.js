@@ -1,4 +1,5 @@
 // metro.config.js
+require("./scripts/prepare-secure-dependencies.cjs");
 const { getDefaultConfig } = require("expo/metro-config");
 const path = require('path');
 const { FileStore } = require('metro-cache');
