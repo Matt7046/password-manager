@@ -20,13 +20,14 @@ export const styles = StyleSheet.create({
     paddingBottom: 16,
   },
   headerTitle: {
+    flexShrink: 1,
     fontSize: 24,
     fontWeight: 'bold',
     color: '#fff',
   },
   headerActions: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 5,
   },
   headerButton: {
     padding: 8,

@@ -185,3 +185,12 @@ export const api = {
     return response.json();
   },
 };
+
+export async function passkeyRequest(path = '', data?: object) {
+  const response = await sessionFetch(API_URL + '/auth/passkeys' + path, data ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  } : undefined);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.detail || 'Richiesta passkey non riuscita.');
+  return result;
+}

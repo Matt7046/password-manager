@@ -45,7 +45,7 @@ export default function Login() {
       await authenticateWithBiometric();
       router.replace('/home');
     } catch (error: any) {
-      console.log('Biometric auth failed:', error);
+      if (Platform.OS === 'web') { showAlert('Passkey', error.message); return; }
       if (error.message && (error.message.includes('cambiata') || error.message.includes('salvata'))) {
         showAlert('Biometrica Disabilitata', error.message);
         setBiometricAvailable(false);
@@ -70,18 +70,17 @@ export default function Login() {
     let cancelled = false;
 
     const checkBiometric = async () => {
+      if (Platform.OS === 'web') {
+        const { isWebPlatformAuthAvailable } = await import('@/src/utils/webBiometric');
+        const available = await isWebPlatformAuthAvailable();
+        if (!cancelled) setBiometricAvailable(available);
+        return;
+      }
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
       const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-      let webOk = false;
-      if (Platform.OS === 'web') {
-        try {
-          const { isWebPlatformAuthAvailable } = await import('@/src/utils/webBiometric');
-          webOk = await isWebPlatformAuthAvailable();
-        } catch (_) {}
-      }
       if (cancelled) return;
 
-      const canUse = ((hasHardware && isEnrolled) || webOk) && isBiometricEnabled;
+      const canUse = (hasHardware && isEnrolled) && isBiometricEnabled;
       setBiometricAvailable(canUse);
 
       if (canUse && !autoBiometricAttempted.current) {
@@ -198,8 +197,15 @@ export default function Login() {
               onPress={handleBiometricLogin}
             >
               <Ionicons name="finger-print" size={24} color="#4ecdc4" />
-              <Text style={styles.biometricText}>Usa Biometrica</Text>
+              <Text style={styles.biometricText}>{Platform.OS === 'web' ? 'Sblocca con biometria o PIN' : 'Usa Biometrica'}</Text>
             </TouchableOpacity>
+          )}
+
+          {Platform.OS === 'web' && (
+            <Text style={{ color: '#b8becf', fontSize: 13, lineHeight: 18, textAlign: 'center', marginVertical: 8 }}>
+              {biometricAvailable ? 'Prima volta? Accedi con la password e tocca l’impronta in alto per creare una passkey.'
+                : 'Per usare le passkey attiva il blocco del dispositivo e apri un browser compatibile.'}
+            </Text>
           )}
 
           <TouchableOpacity

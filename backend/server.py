@@ -1,5 +1,6 @@
 from protected_fields import protect, protected_update, reveal, column
 from sessions import Sessions
+from passkeys import attach_passkeys
 from fastapi import Response, FastAPI, APIRouter, HTTPException, status
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -265,6 +266,9 @@ async def next_sort_order(owner: str) -> int:
 
 # ============ Auth Routes ============
 
+attach_passkeys(api_router, db, sessions, authenticate_user)
+
+
 @api_router.post("/auth/setup", response_model=UserResponse)
 async def setup_master_password(user: UserCreate, response: Response):
     """Create a new vault account for this email (multi-user)."""
@@ -355,7 +359,7 @@ async def verify_otp_reset(request: VerifyOTPResetRequest):
     hashed_password = pwd_context.hash(request.new_master_password)
     result = await db.users.update_one(
         {"email": request.email.lower()},
-        {"$set": {"master_password": hashed_password}},
+        {"$set": {"master_password": hashed_password}, "$unset": {"passkeys": ""}},
     )
 
     if result.matched_count == 0:

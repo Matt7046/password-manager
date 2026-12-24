@@ -1,4 +1,4 @@
-import { Platform as ClientPlatform, Alert as SessionAlert } from 'react-native';
+import { Alert as SessionAlert } from 'react-native';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -44,6 +44,24 @@ export default function Home() {
   const categories = ['Tutti', 'Social Media', 'Email', 'Banca', 'Acquisti', 'Lavoro', 'Intrattenimento', 'Videogiochi', 'Viaggi', 'Istruzione', 'Salute', 'Altro'];
   const listClean = selectedCategory === 'Tutti' && !searchQuery.trim();
   const canReorder = listClean && reorderMode && !reordering;
+  const [keyPanel, setKeyPanel] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const closeKeyPanel = () => { setConfirmation(''); setKeyPanel(false); };
+  const submitPasskey = async (remove: boolean) => {
+    if (keyBusy || !confirmation) return;
+    setKeyBusy(true);
+    try {
+      if (remove) await disableBiometric(confirmation);
+      else await enableBiometric(confirmation);
+      closeKeyPanel();
+      showAlert('Password Manager', remove ? 'Passkey revocate. Puoi rimuoverle anche dal gestore del dispositivo.'
+        : 'Passkey attiva. Al prossimo accesso scegli Sblocca con biometria o PIN.');
+    } catch (error: any) {
+      setConfirmation('');
+      showAlert('Passkey', error.message);
+    } finally { setKeyBusy(false); }
+  };
   const isWeb = Platform.OS === 'web';
 
   useFocusEffect(
@@ -370,6 +388,34 @@ export default function Home() {
 
   return (
     <View style={styles.container}>
+      {isWeb && <Modal transparent visible={keyPanel} onRequestClose={closeKeyPanel} animationType="fade">
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.65)', padding: 18 }}>
+          <View style={{ width: '100%', maxWidth: 420, backgroundColor: '#16213e', borderRadius: 16, padding: 22, gap: 16 }}>
+            <Text style={{ color: '#fff', fontSize: 21, fontWeight: '700' }}>Sblocco biometrico</Text>
+            <Text style={{ color: '#d8e2ef', lineHeight: 21 }}>
+              Crea una passkey con impronta, volto o PIN. Il dispositivo verifica la tua identità.
+              Conferma con la password master. Potrai continuare a usarla per accedere.
+            </Text>
+            <TextInput testID="passkey-confirmation" autoComplete="current-password" secureTextEntry
+              placeholder="Password master" placeholderTextColor="#aebed4" accessibilityLabel="Conferma password master"
+              style={{ backgroundColor: '#0e172c', color: '#fff', padding: 14, borderRadius: 8 }}
+              value={confirmation} onChangeText={setConfirmation} editable={!keyBusy} />
+            <RNTouchableOpacity testID="passkey-create" disabled={!confirmation || keyBusy} onPress={() => submitPasskey(false)}
+              style={{ backgroundColor: '#4ecdc4', padding: 14, borderRadius: 8, opacity: confirmation && !keyBusy ? 1 : 0.6 }}>
+              <Text style={{ textAlign: 'center', color: '#10172e', fontWeight: '700' }}>
+                {keyBusy ? 'Attendi…' : 'Crea passkey su questo dispositivo'}
+              </Text>
+            </RNTouchableOpacity>
+            {isBiometricEnabled && <RNTouchableOpacity testID="passkey-revoke" disabled={keyBusy || !confirmation}
+              onPress={() => showConfirm('Revoca tutte le passkey', 'Su tutti i dispositivi servirà la password master. Continuare?', () => submitPasskey(true))}>
+              <Text style={{ textAlign: 'center', color: '#ff9e9e' }}>Revoca tutte le passkey</Text>
+            </RNTouchableOpacity>}
+            <RNTouchableOpacity disabled={keyBusy} onPress={closeKeyPanel}>
+              <Text style={{ textAlign: 'center', color: '#d8e2ef' }}>Annulla</Text>
+            </RNTouchableOpacity>
+          </View>
+        </View>
+      </Modal>}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Password Manager</Text>
         <View style={styles.headerActions}>
@@ -393,17 +439,19 @@ export default function Home() {
               />
             </RNTouchableOpacity>
           ) : null}
-          {ClientPlatform.OS !== 'web' && (<RNTouchableOpacity
+          <RNTouchableOpacity
             testID="toggle-biometric-button"
             style={styles.headerButton}
-            onPress={handleToggleBiometric}
+            accessibilityRole="button"
+            accessibilityLabel="Gestisci sblocco biometrico"
+            onPress={() => isWeb ? setKeyPanel(true) : handleToggleBiometric()}
           >
             <Ionicons
               name={isBiometricEnabled ? 'finger-print' : 'finger-print-outline'}
               size={24}
               color={isBiometricEnabled ? '#4ecdc4' : '#666'}
             />
-          </RNTouchableOpacity>)}
+          </RNTouchableOpacity>
           <RNTouchableOpacity
             testID="logout-button"
             style={styles.headerButton}
