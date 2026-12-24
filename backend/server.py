@@ -15,8 +15,8 @@ from passlib.context import CryptContext
 from cryptography.fernet import Fernet
 import base64
 import hashlib
-import random
-import string
+import secrets
+import hmac
 from bson import ObjectId
 from bson.errors import InvalidId
 import resend
@@ -88,7 +88,13 @@ def decrypt_password(encrypted_password: str, email: str) -> str:
 
 def generate_otp() -> str:
     """Generate a 6-digit OTP code"""
-    return ''.join(random.choices(string.digits, k=6))
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def otp_digest(owner: str, code: str) -> str:
+    payload = f"password-reset-v1:{owner}:{code}".encode()
+    return hmac.digest(SERVER_SECRET.encode(), payload, "sha256").hex()
+
 
 def send_otp_email(to_email: str, otp_code: str) -> bool:
     """Send OTP code via Resend (skipped if RESEND_API_KEY is not configured)"""
@@ -315,60 +321,58 @@ async def check_setup(email: Optional[str] = None):
 
 @api_router.post("/auth/forgot-password")
 async def forgot_password(request: ForgotPasswordRequest):
-    """Send OTP to registered email for password reset"""
-    user = await get_user_by_email(request.email)
+    """Issue a short-lived reset code, scoped to this account."""
+    owner = request.email.lower()
+    answer = {"success": True, "message": "Se registrato, riceverai un codice via email"}
+    user = await get_user_by_email(owner)
     if not user:
-        raise HTTPException(status_code=404, detail="Nessun account con questa email")
-
-    otp_code = generate_otp()
-    expires_at = datetime.utcnow() + timedelta(minutes=10)
-
-    email_sent = send_otp_email(request.email, otp_code)
-    if not email_sent:
-        raise HTTPException(
-            status_code=500,
-            detail="Impossibile inviare email. Verifica che l'indirizzo sia corretto o riprova più tardi.",
+        return answer
+    now = datetime.utcnow()
+    otp = generate_otp()
+    proof = otp_digest(owner, otp)
+    reserved = await db.users.update_one(
+        {"_id": user["_id"], "$or": [
+            {"recovery_sent": {"$exists": False}},
+            {"recovery_sent": {"$lt": now - timedelta(seconds=90)}},
+        ]},
+        {"$set": {"recovery_proof": proof, "recovery_sent": now,
+                  "recovery_until": now + timedelta(minutes=10), "recovery_tries": 0}},
+    )
+    if reserved.modified_count == 0:
+        return answer
+    if not send_otp_email(owner, otp):
+        await db.users.update_one(
+            {"_id": user["_id"], "recovery_proof": proof},
+            {"$unset": {"recovery_proof": "", "recovery_until": "", "recovery_tries": ""}},
         )
-
-    await db.otp_codes.delete_many({"email": request.email.lower()})
-    await db.otp_codes.insert_one({
-        "email": request.email.lower(),
-        "otp_code": otp_code,
-        "created_at": datetime.utcnow(),
-        "expires_at": expires_at,
-    })
-
-    return {"success": True, "message": "Codice inviato via email"}
+        raise HTTPException(503, "Invio temporaneamente non disponibile. Riprova tra due minuti.")
+    return answer
 
 
 @api_router.post("/auth/verify-otp-reset")
 async def verify_otp_reset(request: VerifyOTPResetRequest):
-    """Verify OTP and reset master password for that email; entries preserved."""
-    otp_record = await db.otp_codes.find_one({
-        "email": request.email.lower(),
-        "otp_code": request.otp_code,
-    })
-
-    if not otp_record:
-        raise HTTPException(status_code=400, detail="Codice non valido")
-
-    if datetime.utcnow() > otp_record["expires_at"]:
-        await db.otp_codes.delete_one({"_id": otp_record["_id"]})
-        raise HTTPException(status_code=400, detail="Codice scaduto")
-
+    owner = request.email.lower()
+    code = request.otp_code
+    if len(code) != 6 or not code.isascii() or not code.isdigit() or not request.new_master_password.strip():
+        raise HTTPException(400, "Campi non validi")
+    record = await db.users.find_one_and_update(
+        {"email": owner, "recovery_until": {"$gt": datetime.utcnow()}, "recovery_tries": {"$lt": 5}},
+        {"$inc": {"recovery_tries": 1}},
+        projection={"recovery_proof": 1, "recovery_sent": 1},
+    )
+    if not record or not hmac.compare_digest(record["recovery_proof"], otp_digest(owner, code)):
+        raise HTTPException(400, "Codice non valido o scaduto")
     hashed_password = pwd_context.hash(request.new_master_password)
     result = await db.users.update_one(
-        {"email": request.email.lower()},
-        {"$set": {"master_password": hashed_password}, "$unset": {"passkeys": ""}},
+        {"_id": record["_id"], "recovery_proof": record["recovery_proof"],
+         "recovery_sent": record["recovery_sent"], "recovery_until": {"$gt": datetime.utcnow()}},
+        {"$set": {"master_password": hashed_password},
+         "$unset": {"passkeys": "", "recovery_proof": "", "recovery_tries": "", "recovery_until": ""}},
     )
-
-    if result.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Utente non trovato")
-
-    sessions.revoke_user(request.email)
-    await db.otp_codes.delete_many({"email": request.email.lower()})
-    return {"success": True, "message": "Password resettata con successo. Le password salvate sono state preservate."}
-
+    if result.modified_count != 1:
+        raise HTTPException(400, "Codice non valido o scaduto")
+    sessions.revoke_user(owner)
+    return {"success": True, "message": "Password aggiornata. Registrare di nuovo le eventuali passkey."}
 
 
 # ============ Password Entry Routes ============
