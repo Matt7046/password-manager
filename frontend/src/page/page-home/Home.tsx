@@ -1,3 +1,6 @@
+import PrivacyPanel from '../../PrivacyPanel';
+import { passkeyRequest } from '../../services/api';
+import { ScrollView } from 'react-native';
 import { Alert as SessionAlert } from 'react-native';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
@@ -48,16 +51,25 @@ export default function Home() {
   const [confirmation, setConfirmation] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
   const keyInFlight = useRef(false);
-  const closeKeyPanel = () => { setConfirmation(''); setKeyPanel(false); };
-  const submitPasskey = async (remove: boolean) => {
+  const [label, setLabel] = useState('');
+  const [devices, setDevices] = useState<{id: string, label: string, created_at?: string}[]>([]);
+  useEffect(() => {
+    if (!keyPanel) return;
+    let active = true;
+    passkeyRequest('/list').then(r => { if (active) setDevices(r.items); })
+      .catch(() => { if (active) showAlert('Passkey', 'Elenco non disponibile. Riprova.'); });
+    return () => { active = false; };
+  }, [keyPanel]);
+  const closeKeyPanel = () => { setLabel(''); setDevices([]); setConfirmation(''); setKeyPanel(false); };
+  const submitPasskey = async (remove: boolean, credential?: string) => {
     if (keyInFlight.current || !confirmation) return;
     keyInFlight.current = true;
     setKeyBusy(true);
     try {
-      if (remove) await disableBiometric(confirmation);
-      else await enableBiometric(confirmation);
+      if (remove) await disableBiometric(confirmation, credential);
+      else await enableBiometric(confirmation, label);
       closeKeyPanel();
-      showAlert('Password Manager', remove ? 'Passkey revocate. Puoi rimuoverle anche dal gestore del dispositivo.'
+      showAlert('Password Manager', credential ? 'Passkey revocata. Le altre restano disponibili.' : remove ? 'Passkey revocate. Puoi rimuoverle anche dal gestore del dispositivo.'
         : 'Passkey attiva. Al prossimo accesso scegli Sblocca con biometria o PIN.');
     } catch (error: any) {
       setConfirmation('');
@@ -392,7 +404,7 @@ export default function Home() {
     <View style={styles.container}>
       {isWeb && <Modal transparent visible={keyPanel} onRequestClose={closeKeyPanel} animationType="fade">
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.65)', padding: 18 }}>
-          <View style={{ width: '100%', maxWidth: 420, backgroundColor: '#16213e', borderRadius: 16, padding: 22, gap: 16 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ width: '100%', maxWidth: 420, maxHeight:'96%', backgroundColor:'#16213e', borderRadius:16, flexGrow:0 }} contentContainerStyle={{padding:20,gap:12}}>
             <Text style={{ color: '#fff', fontSize: 21, fontWeight: '700' }}>Sblocco biometrico</Text>
             <Text style={{ color: '#d8e2ef', lineHeight: 21 }}>
               Crea una passkey con impronta, volto o PIN. Il dispositivo verifica la tua identità.
@@ -402,6 +414,17 @@ export default function Home() {
               placeholder="Password master" placeholderTextColor="#aebed4" accessibilityLabel="Conferma password master"
               style={{ backgroundColor: '#0e172c', color: '#fff', padding: 14, borderRadius: 8 }}
               value={confirmation} onChangeText={setConfirmation} editable={!keyBusy} />
+            {devices.map((key, idx) =>
+              <View key={key.id} style={{flexDirection:'row',gap:6,alignItems:'center'}}>
+                <Text style={{flex:1,color:'#d8e2ef'}}>{key.label} · {key.created_at ? new Date(key.created_at + (key.created_at.endsWith('Z') ? '' : 'Z')).toLocaleDateString('it-IT') : 'data non disponibile'}</Text>
+                <RNTouchableOpacity disabled={keyBusy || !confirmation} testID={'remove-key-' + idx}
+                  onPress={() => showConfirm('Revoca una passkey', 'Revocare solo ' + key.label + '?', () => submitPasskey(true, key.id))}>
+                  <Text style={{color:'#ff9e9e',opacity:confirmation ? 1 : 0.6,padding:8}}>Revoca</Text>
+                </RNTouchableOpacity>
+              </View>)}
+            <TextInput value={label} onChangeText={setLabel} maxLength={48} editable={!keyBusy} accessibilityLabel="Nome nuova passkey"
+              placeholder="Nome nuova passkey (facoltativo)" placeholderTextColor="#aebed4"
+              style={{backgroundColor:'#0e172c',color:'#fff',padding:12,borderRadius:8}}/>
             <RNTouchableOpacity testID="passkey-create" disabled={!confirmation || keyBusy} onPress={() => submitPasskey(false)}
               style={{ backgroundColor: '#4ecdc4', padding: 14, borderRadius: 8, opacity: confirmation && !keyBusy ? 1 : 0.6 }}>
               <Text style={{ textAlign: 'center', color: '#10172e', fontWeight: '700' }}>
@@ -415,7 +438,7 @@ export default function Home() {
             <RNTouchableOpacity disabled={keyBusy} onPress={closeKeyPanel}>
               <Text style={{ textAlign: 'center', color: '#d8e2ef' }}>Annulla</Text>
             </RNTouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>}
       <View style={styles.header}>
@@ -454,6 +477,7 @@ export default function Home() {
               color={isBiometricEnabled ? '#4ecdc4' : '#666'}
             />
           </RNTouchableOpacity>
+          <PrivacyPanel/>
           <RNTouchableOpacity
             testID="logout-button"
             style={styles.headerButton}

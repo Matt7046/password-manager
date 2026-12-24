@@ -562,6 +562,8 @@ async def get_categories():
     return {"categories": categories}
 
 # Include the router in the main app
+from privacy_controls import attach_privacy
+attach_privacy(api_router, db, sessions, authenticate_user, pwd_context, get_encryption_key, mail=False)
 app.include_router(api_router)
 
 app.add_middleware(

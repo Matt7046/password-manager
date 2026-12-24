@@ -29,10 +29,10 @@ function describe(error: any): Error {
   return new Error(error?.message || 'Operazione non riuscita.');
 }
 
-export async function registerWebPasskey(password: string) {
+export async function registerWebPasskey(password: string, label = '') {
   if (!await isWebPlatformAuthAvailable()) throw new Error('Attiva lo sblocco del dispositivo e usa un browser che supporti le passkey.');
   try {
-    const { ticket, options } = await passkeyRequest('/create', { master_password: password });
+    const { ticket, options } = await passkeyRequest('/create', { master_password: password, label });
     const key = await navigator.credentials.create({ publicKey: {
       ...options, challenge: decode(options.challenge),
       user: { ...options.user, id: decode(options.user.id) },

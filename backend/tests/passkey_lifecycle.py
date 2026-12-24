@@ -76,6 +76,11 @@ async def run():
         assert result == {"email": owner, **complete}
         assert verifier.call_args.kwargs["require_user_verification"]
     sessions.issue.assert_called_once()
+    assert len((await routes["list"]())["items"]) == 2
+    await db.users.update_one({"email": owner}, {"$set": {"master_password": "fixture"}})
+    partial = await routes["remove"](pk.Removal(master_password="fixture", credential_id=ids[1]), Response())
+    assert partial == {"enabled": True, "accepted": {handle:[ids[0]]}}
+    assert await routes["passkeys"]() == partial
     # Existing accounts created before stable handles were introduced.
     await db.users.update_one({"email": owner}, {"$unset": {"passkey_handle": ""}})
     assert (await routes["create"](confirm))["options"]["user"]["id"] == handle

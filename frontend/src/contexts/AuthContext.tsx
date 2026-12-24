@@ -16,8 +16,8 @@ interface AuthContextType {
   logout: () => Promise<void>;
   setupMasterPassword: (email: string, password: string) => Promise<void>;
   checkSetup: () => Promise<void>;
-  enableBiometric: (confirmation?: string) => Promise<void>;
-  disableBiometric: (confirmation?: string) => Promise<void>;
+  enableBiometric: (confirmation?: string, label?: string) => Promise<void>;
+  disableBiometric: (confirmation?: string, credential?: string) => Promise<void>;
   authenticateWithBiometric: () => Promise<void>;
 }
 
@@ -133,14 +133,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsAuthenticated(false);
   };
 
-  const enableBiometric = async (confirmation?: string) => {
+  const enableBiometric = async (confirmation?: string, label?: string) => {
     if (!isAuthenticated || !userEmail) {
       throw new Error('Accedi prima di abilitare la biometrica');
     }
 
     if (Platform.OS === 'web') {
       const { registerWebPasskey } = await import('../utils/webBiometric');
-      await registerWebPasskey(confirmation ?? '');
+      await registerWebPasskey(confirmation ?? '', label);
       setIsBiometricEnabled(true);
       return;
     }
@@ -159,11 +159,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     throw new Error('Biometria non disponibile sul dispositivo.');
   };
 
-  const disableBiometric = async (confirmation?: string) => {
+  const disableBiometric = async (confirmation?: string, credential?: string) => {
     if (Platform.OS === 'web') {
-      const revoked = await passkeyRequest('/revoke', { master_password: confirmation });
+      const revoked = await passkeyRequest(credential ? '/remove' : '/revoke', { master_password: confirmation, credential_id: credential });
+      signalAccepted(revoked);
       signalRevoked(revoked);
-      setIsBiometricEnabled(false);
+      setIsBiometricEnabled(revoked.enabled);
       return;
     }
     await storage.secureSet('master_password', '');

@@ -1,5 +1,6 @@
 """Discoverable, user-verified credentials for the hosted vault. No biometric data is sent."""
 from collections import OrderedDict
+from datetime import datetime, timezone
 from secrets import token_bytes, token_urlsafe
 from time import monotonic
 
@@ -26,6 +27,14 @@ MAX_KEYS = 8
 
 class Confirmation(BaseModel):
     master_password: str = Field(min_length=1, max_length=4096)
+
+
+class Removal(Confirmation):
+    credential_id: str = Field(min_length=1, max_length=1400)
+
+
+class Enroll(Confirmation):
+    label: str = Field(default="", max_length=48)
 
 
 class Proof(BaseModel):
@@ -69,7 +78,7 @@ def attach_passkeys(router, db, sessions, authenticate_user):
         return accepted_credentials(row or {})
 
     @router.post("/auth/passkeys/create")
-    async def create(body: Confirmation):
+    async def create(body: Enroll):
         owner = sessions.require()
         user = await authenticate_user(owner, body.master_password)
         keys = user.get("passkeys", [])
@@ -98,12 +107,12 @@ def attach_passkeys(router, db, sessions, authenticate_user):
             ),
             exclude_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(k["id"])) for k in keys],
         )
-        return begin(options, "create", (sessions.current.get(), user["_id"], bytes_to_base64url(handle)))
+        return begin(options, "create", (sessions.current.get(), user["_id"], bytes_to_base64url(handle), getattr(body, "label", "").strip()))
 
     @router.post("/auth/passkeys/register")
     async def register(body: Proof):
         owner = sessions.require()
-        challenge, (session, uid, handle) = consume(body, "create")
+        challenge, (session, uid, handle, label) = consume(body, "create")
         if session != sessions.current.get():
             raise denied()
         try:
@@ -117,7 +126,7 @@ def attach_passkeys(router, db, sessions, authenticate_user):
         if await db.users.find_one({"passkeys.id": cid}, {"_id": 1}):
             raise denied()
         key = {"id": cid, "handle": handle, "key": verified.credential_public_key,
-               "counter": verified.sign_count}
+               "counter": verified.sign_count, "label": label, "created_at": datetime.now(timezone.utc)}
         result = await db.users.find_one_and_update(
             {"_id": uid, "email": owner, "passkey_handle": handle, "passkeys.id": {"$ne": cid},
              f"passkeys.{MAX_KEYS - 1}": {"$exists": False}},
@@ -171,6 +180,38 @@ def attach_passkeys(router, db, sessions, authenticate_user):
             raise denied()
         sessions.issue(response, user["email"])
         return {"email": user["email"], **accepted_credentials(result)}
+
+    @router.get("/auth/passkeys/list")
+    async def devices():
+        owner = sessions.require()
+        row = await db.users.find_one({"email": owner}, {"passkeys.id": 1, "passkeys.label": 1,
+                                                        "passkeys.created_at": 1})
+        return {"items": [{"id": k["id"], "label": k.get("label") or f"Passkey {i}",
+                           "created_at": k.get("created_at")} for i, k in enumerate((row or {}).get("passkeys", []), 1)]}
+
+    @router.post("/auth/passkeys/remove")
+    async def remove(body: Removal, response: Response):
+        owner = sessions.require()
+        user = await authenticate_user(owner, body.master_password)
+        target = next((k for k in user.get("passkeys", []) if k["id"] == body.credential_id), None)
+        if not target:
+            raise HTTPException(404, "Passkey non presente.")
+        row = await db.users.find_one_and_update(
+            {"_id": user["_id"], "email": owner, "passkeys.id": target["id"],
+             "master_password": user["master_password"]},
+            {"$set": {"passkey_handle": user.get("passkey_handle") or target["handle"]},
+             "$pull": {"passkeys": {"id": target["id"]}}},
+            projection={"passkeys.id": 1, "passkeys.handle": 1},
+            return_document=ReturnDocument.AFTER,
+        )
+        if row is None:
+            raise denied()
+        sessions.revoke_user(owner)
+        sessions.issue(response, owner)
+        result = accepted_credentials(row)
+        if target["handle"] not in result["accepted"]:
+            result["revokedHandles"] = [target["handle"]]
+        return result
 
     @router.post("/auth/passkeys/revoke")
     async def revoke(body: Confirmation, response: Response):
