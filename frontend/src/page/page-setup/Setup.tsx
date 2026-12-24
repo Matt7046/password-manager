@@ -1,3 +1,4 @@
+import PrivacyNotice from '@/src/PrivacyNotice';
 import React, { useState } from 'react';
 import {
   View,
@@ -93,6 +94,7 @@ export default function Setup() {
             Crea un vault con la tua email. Ogni account ha le proprie password.
           </Text>
 
+          <PrivacyNotice/>
           <View style={styles.inputContainer}>
             <Ionicons name="mail" size={20} color="#666" style={styles.inputIcon} />
             <TextInput

@@ -1,17 +1,18 @@
+import { Platform } from 'react-native';
+import { currentUser, revokeSession, onExpiry } from '@/src/services/api';
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { storage } from '@/src/utils/storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { api } from '../services/api';
 
 interface AuthContextType {
-  masterPassword: string | null;
   isAuthenticated: boolean;
   isSetup: boolean;
   isCheckingSetup: boolean;
   isBiometricEnabled: boolean;
   userEmail: string;
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   setupMasterPassword: (email: string, password: string) => Promise<void>;
   checkSetup: () => Promise<void>;
   enableBiometric: () => Promise<void>;
@@ -22,7 +23,15 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [masterPassword, setMasterPassword] = useState<string | null>(null);
+  // The opt-in native biometric flow uses the OS keychain. Browsers only get an HttpOnly cookie.
+  const nativeSecret = useRef<string | null>(null);
+  useEffect(() => {
+    onExpiry(() => {
+      nativeSecret.current = null;
+      setIsAuthenticated(false);
+    });
+    return () => onExpiry(undefined);
+  }, []);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isSetup, setIsSetup] = useState(false);
   const [isCheckingSetup, setIsCheckingSetup] = useState(true);
@@ -42,40 +51,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const restoreSession = async () => {
+    if (Platform.OS !== 'web') return;
     try {
-      if (typeof sessionStorage === 'undefined') return;
-      const email = sessionStorage.getItem('pm_user_email') || '';
-      const password = sessionStorage.getItem('pm_master_password') || '';
-      if (email && password) {
-        await api.login(email, password);
-        setMasterPassword(password);
-        setUserEmail(email);
-        setIsAuthenticated(true);
-      } else if (email) {
-        setUserEmail(email);
-      }
-    } catch (error) {
-      console.error('Session restore failed:', error);
-      try {
-        sessionStorage.removeItem('pm_master_password');
-      } catch (_) {}
-    }
-  };
-
-  const persistSession = (email: string, password: string) => {
-    try {
-      if (typeof sessionStorage === 'undefined') return;
-      sessionStorage.setItem('pm_user_email', email);
-      sessionStorage.setItem('pm_master_password', password);
-    } catch (_) {}
-  };
-
-  const clearSession = () => {
-    try {
-      if (typeof sessionStorage === 'undefined') return;
       sessionStorage.removeItem('pm_master_password');
-      // keep email for login prefills
-    } catch (_) {}
+      sessionStorage.removeItem('pm_user_email');
+    } catch { /* storage disabled */ }
+    await storage.secureRemove('master_password');
+    await storage.secureRemove('user_email');
+    await storage.setItem('biometric_enabled', 'false');
+    const email = await currentUser().catch(() => null);
+    if (email) {
+      setUserEmail(email);
+      setIsAuthenticated(true);
+    }
   };
 
   const checkSetup = async () => {
@@ -85,7 +73,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const result = await api.checkSetup();
         setIsSetup(result.is_setup);
         // Do not prefill from API (checkSetup returns no email for multi-user).
-        // Login prefill comes only from sessionStorage / previous login on this device.
         return;
       } catch (error) {
         lastError = error;
@@ -97,7 +84,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const checkBiometricEnabled = async () => {
     try {
-      const enabled = await storage.getItem('biometric_enabled', 'false');
+      const enabled = await storage.getItem<string>('biometric_enabled', 'false');
       setIsBiometricEnabled(enabled === 'true');
     } catch (error) {
       console.error('Error checking biometric:', error);
@@ -107,11 +94,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setupMasterPassword = async (email: string, password: string) => {
     try {
       await api.setupMasterPassword(email, password);
-      setMasterPassword(password);
+      nativeSecret.current = Platform.OS === 'web' ? null : password;
       setUserEmail(email);
       setIsAuthenticated(true);
       setIsSetup(true);
-      persistSession(email, password);
     } catch (error) {
       throw error;
     }
@@ -120,31 +106,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string) => {
     try {
       await api.login(email, password);
-      setMasterPassword(password);
+      nativeSecret.current = Platform.OS === 'web' ? null : password;
       setUserEmail(email);
       setIsAuthenticated(true);
-      persistSession(email, password);
     } catch (error) {
       throw error;
     }
   };
 
-  const logout = () => {
-    setMasterPassword(null);
+  const logout = async () => {
+    await revokeSession();
+    nativeSecret.current = null;
     setIsAuthenticated(false);
-    clearSession();
   };
 
   const enableBiometric = async () => {
-    if (!masterPassword || !userEmail) {
+    if (!isAuthenticated || !userEmail) {
       throw new Error('Accedi prima di abilitare la biometrica');
     }
 
+    if (Platform.OS === 'web' || !nativeSecret.current) {
+      throw new Error('Sul web usa il gestore password del browser. Lo sblocco biometrico è disponibile nell’app nativa.');
+    }
     const hasHardware = await LocalAuthentication.hasHardwareAsync();
     const isEnrolled = await LocalAuthentication.isEnrolledAsync();
 
     if (hasHardware && isEnrolled) {
-      await storage.secureSet('master_password', masterPassword);
+      await storage.secureSet('master_password', nativeSecret.current);
       await storage.secureSet('user_email', userEmail);
       await storage.setItem('biometric_enabled', 'true');
       setIsBiometricEnabled(true);
@@ -152,21 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // PC / browser: Windows Hello / platform WebAuthn
-    const { isWebPlatformAuthAvailable, registerWebPlatformAuth } = await import(
-      '@/src/utils/webBiometric'
-    );
-    if (await isWebPlatformAuthAvailable()) {
-      await registerWebPlatformAuth(userEmail);
-      await storage.secureSet('master_password', masterPassword);
-      await storage.secureSet('user_email', userEmail);
-      await storage.setItem('biometric_enabled', 'true');
-      setIsBiometricEnabled(true);
-      return;
-    }
-
-    throw new Error(
-      'Biometrica non disponibile. Su PC serve Windows Hello (o Touch ID) nel browser.',
-    );
+    throw new Error('Biometria non disponibile sul dispositivo.');
   };
 
   const disableBiometric = async () => {
@@ -245,7 +219,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <AuthContext.Provider
       value={{
-        masterPassword,
         isAuthenticated,
         isSetup,
         isCheckingSetup,

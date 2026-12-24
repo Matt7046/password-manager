@@ -14,6 +14,30 @@ export interface PasswordEntry {
   updated_at: string;
 }
 
+let expire: (() => void) | undefined;
+
+export function onExpiry(handler?: () => void) {
+  expire = handler;
+}
+
+async function sessionFetch(url: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set('X-Colors-App', '1');
+  const response = await fetch(url, { ...init, credentials: 'include', headers });
+  if (response.status === 401 && !url.includes('/auth/')) expire?.();
+  return response;
+}
+
+export async function currentUser(): Promise<string | null> {
+  const response = await sessionFetch(API_URL + '/auth/session');
+  return response.ok ? (await response.json()).email : null;
+}
+
+export async function revokeSession() {
+  const response = await sessionFetch(API_URL + '/auth/logout', { method: 'POST' });
+  if (!response.ok) throw new Error('Disconnessione non riuscita');
+}
+
 async function parseError(response: Response, fallback: string) {
   try {
     const error = await response.json();
@@ -42,12 +66,12 @@ async function parseError(response: Response, fallback: string) {
 export const api = {
   checkSetup: async (email?: string) => {
     const qs = email ? `?email=${encodeURIComponent(email)}` : '';
-    const response = await fetch(`${API_URL}/auth/check${qs}`);
+    const response = await sessionFetch(`${API_URL}/auth/check${qs}`);
     return response.json();
   },
 
   setupMasterPassword: async (email: string, masterPassword: string) => {
-    const response = await fetch(`${API_URL}/auth/setup`, {
+    const response = await sessionFetch(`${API_URL}/auth/setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, master_password: masterPassword }),
@@ -57,7 +81,7 @@ export const api = {
   },
 
   forgotPassword: async (email: string) => {
-    const response = await fetch(`${API_URL}/auth/forgot-password`, {
+    const response = await sessionFetch(`${API_URL}/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -67,7 +91,7 @@ export const api = {
   },
 
   verifyOTPReset: async (email: string, otpCode: string, newMasterPassword: string) => {
-    const response = await fetch(`${API_URL}/auth/verify-otp-reset`, {
+    const response = await sessionFetch(`${API_URL}/auth/verify-otp-reset`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -81,7 +105,7 @@ export const api = {
   },
 
   login: async (email: string, masterPassword: string) => {
-    const response = await fetch(`${API_URL}/auth/login`, {
+    const response = await sessionFetch(`${API_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, master_password: masterPassword }),
@@ -90,16 +114,16 @@ export const api = {
     return response.json();
   },
 
-  getAllPasswords: async (email: string, masterPassword: string): Promise<PasswordEntry[]> => {
-    const response = await fetch(
-      `${API_URL}/passwords?email=${encodeURIComponent(email)}&master_password=${encodeURIComponent(masterPassword)}`,
+  getAllPasswords: async (email: string): Promise<PasswordEntry[]> => {
+    const response = await sessionFetch(
+      `${API_URL}/passwords?email=${encodeURIComponent(email)}`,
     );
     if (!response.ok) throw new Error('Failed to fetch passwords');
     return response.json();
   },
 
   createPassword: async (data: any) => {
-    const response = await fetch(`${API_URL}/passwords`, {
+    const response = await sessionFetch(`${API_URL}/passwords`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -109,7 +133,7 @@ export const api = {
   },
 
   updatePassword: async (id: string, data: any) => {
-    const response = await fetch(`${API_URL}/passwords/${id}`, {
+    const response = await sessionFetch(`${API_URL}/passwords/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -118,9 +142,9 @@ export const api = {
     return response.json();
   },
 
-  deletePassword: async (id: string, email: string, masterPassword: string) => {
-    const response = await fetch(
-      `${API_URL}/passwords/${id}?email=${encodeURIComponent(email)}&master_password=${encodeURIComponent(masterPassword)}`,
+  deletePassword: async (id: string, email: string) => {
+    const response = await sessionFetch(
+      `${API_URL}/passwords/${id}?email=${encodeURIComponent(email)}`,
       { method: 'DELETE' },
     );
     if (!response.ok) await parseError(response, 'Failed to delete password');
@@ -129,15 +153,13 @@ export const api = {
 
   reorderPasswords: async (
     email: string,
-    masterPassword: string,
     orderedIds: string[],
   ) => {
-    const response = await fetch(`${API_URL}/passwords/reorder`, {
+    const response = await sessionFetch(`${API_URL}/passwords/reorder`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         email,
-        master_password: masterPassword,
         ordered_ids: orderedIds,
       }),
     });
@@ -148,19 +170,18 @@ export const api = {
   searchPasswords: async (
     query: string,
     email: string,
-    masterPassword: string,
   ): Promise<PasswordEntry[]> => {
-    const response = await fetch(`${API_URL}/passwords/search`, {
+    const response = await sessionFetch(`${API_URL}/passwords/search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, email, master_password: masterPassword }),
+      body: JSON.stringify({ query, email }),
     });
     if (!response.ok) throw new Error('Search failed');
     return response.json();
   },
 
   getCategories: async () => {
-    const response = await fetch(`${API_URL}/categories`);
+    const response = await sessionFetch(`${API_URL}/categories`);
     return response.json();
   },
 };

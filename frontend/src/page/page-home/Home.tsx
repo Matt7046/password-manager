@@ -1,3 +1,4 @@
+import { Platform as ClientPlatform, Alert as SessionAlert } from 'react-native';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -37,7 +38,7 @@ export default function Home() {
   const [reordering, setReordering] = useState(false);
   const [reorderMode, setReorderMode] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const { masterPassword, userEmail, logout, isBiometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const { isAuthenticated, userEmail, logout, isBiometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const router = useRouter();
 
   const categories = ['Tutti', 'Social Media', 'Email', 'Banca', 'Acquisti', 'Lavoro', 'Intrattenimento', 'Videogiochi', 'Viaggi', 'Istruzione', 'Salute', 'Altro'];
@@ -47,10 +48,10 @@ export default function Home() {
 
   useFocusEffect(
     useCallback(() => {
-      if (masterPassword && userEmail) {
+      if (isAuthenticated && userEmail) {
         loadPasswords();
       }
-    }, [masterPassword, userEmail])
+    }, [isAuthenticated, userEmail])
   );
 
   useEffect(() => {
@@ -64,16 +65,16 @@ export default function Home() {
   }, [listClean, reorderMode]);
 
   const loadPasswords = async () => {
-    if (!masterPassword || !userEmail) {
+    if (!isAuthenticated || !userEmail) {
       setLoading(false);
       setRefreshing(false);
       return;
     }
     try {
-      const data = await api.getAllPasswords(userEmail, masterPassword);
+      const data = await api.getAllPasswords(userEmail);
       setPasswords(data);
     } catch (error) {
-      if (masterPassword) {
+      if (isAuthenticated) {
         showAlert('Errore', 'Impossibile caricare le password');
       }
     } finally {
@@ -100,14 +101,13 @@ export default function Home() {
   };
 
   const persistOrder = async (ordered: PasswordEntry[]) => {
-    if (!userEmail || !masterPassword) return;
+    if (!userEmail || !isAuthenticated) return;
     setReordering(true);
     setPasswords(ordered);
     setFilteredPasswords(ordered);
     try {
       await api.reorderPasswords(
         userEmail,
-        masterPassword,
         ordered.map((p) => p.id),
       );
     } catch (error: any) {
@@ -135,7 +135,7 @@ export default function Home() {
   };
 
   const handleDeletePassword = (id: string, accountName: string) => {
-    if (!userEmail || !masterPassword) {
+    if (!userEmail || !isAuthenticated) {
       showAlert('Errore', 'Sessione scaduta. Accedi di nuovo.');
       router.replace('/login');
       return;
@@ -146,7 +146,7 @@ export default function Home() {
       `Vuoi eliminare la password per ${accountName}?`,
       async () => {
         try {
-          await api.deletePassword(id, userEmail, masterPassword);
+          await api.deletePassword(id, userEmail);
           await loadPasswords();
           showAlert('Successo', 'Password eliminata');
         } catch (error: any) {
@@ -393,7 +393,7 @@ export default function Home() {
               />
             </RNTouchableOpacity>
           ) : null}
-          <RNTouchableOpacity
+          {ClientPlatform.OS !== 'web' && (<RNTouchableOpacity
             testID="toggle-biometric-button"
             style={styles.headerButton}
             onPress={handleToggleBiometric}
@@ -403,12 +403,15 @@ export default function Home() {
               size={24}
               color={isBiometricEnabled ? '#4ecdc4' : '#666'}
             />
-          </RNTouchableOpacity>
+          </RNTouchableOpacity>)}
           <RNTouchableOpacity
             testID="logout-button"
             style={styles.headerButton}
-            onPress={() => {
-              logout();
+            onPress={async () => {
+              try { await logout(); } catch {
+                SessionAlert.alert('Sessione', 'Disconnessione non riuscita. Riprova quando sei online.');
+                return;
+              }
               router.replace('/login');
             }}
           >

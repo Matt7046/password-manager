@@ -29,14 +29,14 @@ export default function AddPassword() {
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState('');
-  const { masterPassword, userEmail, isAuthenticated } = useAuth();
+  const { userEmail, isAuthenticated } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (!isAuthenticated || !masterPassword) {
+    if (!isAuthenticated) {
       router.replace('/login');
     }
-  }, [isAuthenticated, masterPassword]);
+  }, [isAuthenticated]);
 
   const categories = [
     'Social Media',
@@ -71,7 +71,7 @@ export default function AddPassword() {
 
   const handleSave = async () => {
     setErrorText('');
-    if (!masterPassword || !userEmail) {
+    if (!isAuthenticated || !userEmail) {
       showAlert('Errore', 'Sessione scaduta. Accedi di nuovo.');
       router.replace('/login');
       return;
@@ -103,7 +103,6 @@ export default function AddPassword() {
         category: category || 'Altro',
         tags: tags || [],
         email: userEmail.trim().toLowerCase(),
-        master_password: masterPassword,
       });
       router.replace('/home');
     } catch (error: any) {

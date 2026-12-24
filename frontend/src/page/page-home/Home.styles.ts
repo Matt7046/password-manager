@@ -83,8 +83,9 @@ export const styles = StyleSheet.create({
   },
   passwordCardReorder: Platform.select({
     web: {
-      userSelect: 'none',
-      // @ts-expect-error web CSS
+      flexShrink: 0,
+      userSelect: 'none' as const,
+      // Web CSS
       WebkitUserSelect: 'none',
       WebkitTouchCallout: 'none',
     },
@@ -104,7 +105,7 @@ export const styles = StyleSheet.create({
     alignItems: 'flex-start',
     ...Platform.select({
       web: {
-        // @ts-expect-error web CSS
+        // Web CSS
         touchAction: 'pan-y',
       },
       default: {},

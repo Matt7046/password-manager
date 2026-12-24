@@ -5,6 +5,12 @@
 
 services:
   password-manager:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     image: docker.io/matt7046/password-manager:1.0.0
     build:
       context: .
@@ -35,6 +41,11 @@ services:
 
   # Reverse proxy dedicato (solo rete Docker, niente porte host)
   password-manager-nginx:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: nginx:latest
     container_name: password-manager-nginx
     restart: always
@@ -51,6 +62,11 @@ services:
 
   # Espone https://password.colorsdev.tech senza toccare nginx di AM
   cloudflared:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: cloudflare/cloudflared:latest
     container_name: password-manager-tunnel
     restart: always

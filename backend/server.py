@@ -1,4 +1,6 @@
-from fastapi import FastAPI, APIRouter, HTTPException, status
+from protected_fields import protect, protected_update, reveal, column
+from sessions import Sessions
+from fastapi import Response, FastAPI, APIRouter, HTTPException, status
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -58,7 +60,7 @@ resend.api_key = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 SERVER_SECRET = os.environ.get('SERVER_SECRET', '')
 if not SERVER_SECRET:
-    logging.warning('SERVER_SECRET is empty — set a long random secret before production use')
+    raise RuntimeError("SERVER_SECRET is required")
 
 # Password hashing context
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -123,10 +125,10 @@ def send_otp_email(to_email: str, otp_code: str) -> bool:
             "html": html_content,
         }
         response = resend.Emails.send(params)
-        logging.info(f"OTP email sent to {to_email}: {response}")
+        logging.info("OTP email sent")
         return True
     except Exception as e:
-        logging.error(f"Failed to send OTP email: {str(e)}")
+        logging.error("OTP delivery failed")
         return False
 
 # Create the main app without a prefix
@@ -135,6 +137,7 @@ app = FastAPI(title="Password Manager API")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
+sessions = Sessions(app, api_router, "password")
 
 @api_router.get("/health")
 async def health():
@@ -171,7 +174,6 @@ class PasswordEntryCreate(BaseModel):
     notes: Optional[str] = ""
     category: str
     tags: List[str] = []
-    master_password: str
     email: EmailStr
 
 class PasswordEntryUpdate(BaseModel):
@@ -182,7 +184,6 @@ class PasswordEntryUpdate(BaseModel):
     notes: Optional[str] = None
     category: Optional[str] = None
     tags: Optional[List[str]] = None
-    master_password: str
     email: EmailStr
 
 class PasswordEntryResponse(BaseModel):
@@ -200,13 +201,11 @@ class PasswordEntryResponse(BaseModel):
 
 class ReorderPasswordsRequest(BaseModel):
     email: EmailStr
-    master_password: str
     ordered_ids: List[str]
 
 
 class SearchRequest(BaseModel):
     query: str
-    master_password: str
     email: EmailStr
 
 
@@ -238,6 +237,7 @@ async def authenticate_user(email: str, master_password: str):
 
 
 def entry_to_response(entry: dict, owner: str, decrypted_password: str) -> PasswordEntryResponse:
+    entry = reveal(entry, get_encryption_key(owner))
     return PasswordEntryResponse(
         id=str(entry["_id"]),
         account_name=entry["account_name"],
@@ -266,7 +266,7 @@ async def next_sort_order(owner: str) -> int:
 # ============ Auth Routes ============
 
 @api_router.post("/auth/setup", response_model=UserResponse)
-async def setup_master_password(user: UserCreate):
+async def setup_master_password(user: UserCreate, response: Response):
     """Create a new vault account for this email (multi-user)."""
     await migrate_legacy_users()
     email = user.email.lower()
@@ -283,13 +283,15 @@ async def setup_master_password(user: UserCreate):
     }
 
     await db.users.insert_one(user_doc)
+    sessions.issue(response, email)
     return UserResponse(user_id=email, email=email, created_at=user_doc["created_at"])
 
 
 @api_router.post("/auth/login")
-async def login(credentials: UserLogin):
+async def login(credentials: UserLogin, response: Response):
     """Verify email + master password"""
     await authenticate_user(credentials.email, credentials.master_password)
+    sessions.issue(response, credentials.email)
     return {"success": True, "message": "Login successful"}
 
 
@@ -359,6 +361,7 @@ async def verify_otp_reset(request: VerifyOTPResetRequest):
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Utente non trovato")
 
+    sessions.revoke_user(request.email)
     await db.otp_codes.delete_many({"email": request.email.lower()})
     return {"success": True, "message": "Password resettata con successo. Le password salvate sono state preservate."}
 
@@ -369,8 +372,8 @@ async def verify_otp_reset(request: VerifyOTPResetRequest):
 @api_router.post("/passwords", response_model=PasswordEntryResponse)
 async def create_password_entry(entry: PasswordEntryCreate):
     """Create a new password entry for the authenticated user"""
-    user = await authenticate_user(entry.email, entry.master_password)
-    email = user["email"].lower()
+    owner = sessions.require(entry.email)
+    email = owner
 
     encrypted_password = encrypt_password(entry.password, email)
     sort_order = await next_sort_order(email)
@@ -389,16 +392,15 @@ async def create_password_entry(entry: PasswordEntryCreate):
         "updated_at": datetime.utcnow(),
     }
 
-    result = await db.password_entries.insert_one(entry_doc)
+    result = await db.password_entries.insert_one(protect(entry_doc, get_encryption_key(owner)))
     entry_doc["_id"] = result.inserted_id
     return entry_to_response(entry_doc, email, entry.password)
 
 
 @api_router.get("/passwords", response_model=List[PasswordEntryResponse])
-async def get_all_passwords(master_password: str, email: EmailStr):
+async def get_all_passwords(email: EmailStr):
     """Get all password entries for this user (ordered by sort_order)."""
-    user = await authenticate_user(email, master_password)
-    owner = user["email"].lower()
+    owner = sessions.require(email)
 
     entries = await db.password_entries.find({"owner_email": owner}).sort(
         [("sort_order", 1), ("created_at", 1)]
@@ -410,7 +412,7 @@ async def get_all_passwords(master_password: str, email: EmailStr):
             decrypted_password = decrypt_password(entry["password"], owner)
             result.append(entry_to_response(entry, owner, decrypted_password))
         except Exception as e:
-            logging.error(f"Error decrypting password: {e}")
+            logging.error("get_all_passwords: error")
             continue
 
     return result
@@ -419,8 +421,7 @@ async def get_all_passwords(master_password: str, email: EmailStr):
 @api_router.put("/passwords/reorder")
 async def reorder_passwords(body: ReorderPasswordsRequest):
     """Persist custom order of password entries for this user."""
-    user = await authenticate_user(body.email, body.master_password)
-    owner = user["email"].lower()
+    owner = sessions.require(body.email)
 
     if not body.ordered_ids:
         raise HTTPException(status_code=400, detail="ordered_ids vuoto")
@@ -445,10 +446,9 @@ async def reorder_passwords(body: ReorderPasswordsRequest):
 
 
 @api_router.get("/passwords/{entry_id}", response_model=PasswordEntryResponse)
-async def get_password_entry(entry_id: str, master_password: str, email: EmailStr):
+async def get_password_entry(entry_id: str, email: EmailStr):
     """Get a specific password entry"""
-    user = await authenticate_user(email, master_password)
-    owner = user["email"].lower()
+    owner = sessions.require(email)
 
     try:
         entry = await db.password_entries.find_one({"_id": ObjectId(entry_id), "owner_email": owner})
@@ -465,8 +465,7 @@ async def get_password_entry(entry_id: str, master_password: str, email: EmailSt
 @api_router.put("/passwords/{entry_id}", response_model=PasswordEntryResponse)
 async def update_password_entry(entry_id: str, update: PasswordEntryUpdate):
     """Update a password entry"""
-    user = await authenticate_user(update.email, update.master_password)
-    owner = user["email"].lower()
+    owner = sessions.require(update.email)
 
     try:
         entry = await db.password_entries.find_one({"_id": ObjectId(entry_id), "owner_email": owner})
@@ -496,7 +495,7 @@ async def update_password_entry(entry_id: str, update: PasswordEntryUpdate):
 
     await db.password_entries.update_one(
         {"_id": ObjectId(entry_id), "owner_email": owner},
-        {"$set": update_doc},
+        protected_update(update_doc, get_encryption_key(owner)),
     )
 
     updated_entry = await db.password_entries.find_one({"_id": ObjectId(entry_id)})
@@ -505,10 +504,9 @@ async def update_password_entry(entry_id: str, update: PasswordEntryUpdate):
 
 
 @api_router.delete("/passwords/{entry_id}")
-async def delete_password_entry(entry_id: str, master_password: str, email: EmailStr):
+async def delete_password_entry(entry_id: str, email: EmailStr):
     """Delete a password entry"""
-    user = await authenticate_user(email, master_password)
-    owner = user["email"].lower()
+    owner = sessions.require(email)
 
     try:
         result = await db.password_entries.delete_one({"_id": ObjectId(entry_id), "owner_email": owner})
@@ -524,23 +522,16 @@ async def delete_password_entry(entry_id: str, master_password: str, email: Emai
 @api_router.post("/passwords/search", response_model=List[PasswordEntryResponse])
 async def search_passwords(search: SearchRequest):
     """Search password entries by account name for this user"""
-    user = await authenticate_user(search.email, search.master_password)
-    owner = user["email"].lower()
-
-    entries = await db.password_entries.find({
-        "owner_email": owner,
-        "account_name": {"$regex": search.query, "$options": "i"},
-    }).to_list(1000)
+    owner = sessions.require(search.email)
 
     result = []
-    for entry in entries:
-        try:
-            decrypted_password = decrypt_password(entry["password"], owner)
-            result.append(entry_to_response(entry, owner, decrypted_password))
-        except Exception as e:
-            logging.error(f"Error decrypting password: {e}")
-            continue
-
+    key = get_encryption_key(owner)
+    async for entry in db.password_entries.find({"owner_email": owner}):
+        readable = reveal(entry, key)
+        if search.query.casefold() in readable["account_name"].casefold():
+            result.append(entry_to_response(readable, owner, decrypt_password(entry["password"], owner)))
+            if len(result) >= 1000:
+                break
     return result
 
 
@@ -568,9 +559,9 @@ app.include_router(api_router)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=["*"],
+    allow_origins=[sessions.origin],
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-Colors-App"],
 )
 
 logging.basicConfig(

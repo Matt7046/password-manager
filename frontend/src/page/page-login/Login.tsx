@@ -1,3 +1,4 @@
+import PrivacyNotice from '@/src/PrivacyNotice';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
@@ -145,6 +146,7 @@ export default function Login() {
           <Text style={styles.title}>Password Manager</Text>
           <Text style={styles.subtitle}>Accedi al tuo account</Text>
 
+          <PrivacyNotice/>
           <View style={styles.inputContainer}>
             <Ionicons name="mail" size={20} color="#666" style={styles.inputIcon} />
             <TextInput

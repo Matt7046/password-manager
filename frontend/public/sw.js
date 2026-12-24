@@ -1,5 +1,5 @@
 /* Password Manager SW — network-first navigate, cache static, no API cache */
-const CACHE_NAME = "password-manager-v1";
+const CACHE_NAME = "password-manager-v2-session";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",

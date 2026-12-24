@@ -20,7 +20,7 @@ export default function PasswordDetail() {
   const [loading, setLoading] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const { id } = useLocalSearchParams();
-  const { masterPassword, userEmail } = useAuth();
+  const { isAuthenticated, userEmail } = useAuth();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isWide = width >= 768;
@@ -31,7 +31,7 @@ export default function PasswordDetail() {
 
   const loadPassword = async () => {
     try {
-      const passwords = await api.getAllPasswords(userEmail, masterPassword!);
+      const passwords = await api.getAllPasswords(userEmail);
       const found = passwords.find(p => p.id === id);
       if (found) {
         setEntry(found);
