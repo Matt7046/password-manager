@@ -1,4 +1,5 @@
-import { passkeyRequest } from '../services/api';
+import { passkeyRequest, UnknownPasskeyError } from '../services/api';
+import { signalAccepted, signalUnknown } from './passkeySignals';
 
 function decode(value: string) {
   const b64 = value.replace(/-/g, '+').replace(/_/g, '/');
@@ -39,10 +40,11 @@ export async function registerWebPasskey(password: string) {
     } }) as PublicKeyCredential | null;
     if (!key) throw new Error('Registrazione annullata.');
     const answer = key.response as AuthenticatorAttestationResponse;
-    await passkeyRequest('/register', { ticket, credential: {
+    const registered = await passkeyRequest('/register', { ticket, credential: {
       id: key.id, rawId: encode(key.rawId), type: key.type,
       response: { clientDataJSON: encode(answer.clientDataJSON), attestationObject: encode(answer.attestationObject) },
     } });
+    signalAccepted(registered);
   } catch (error) { throw describe(error); }
 }
 
@@ -54,13 +56,17 @@ export async function authenticateWebPlatformAuth(): Promise<string> {
     } }) as PublicKeyCredential | null;
     if (!key) throw new Error('Accesso annullato.');
     const answer = key.response as AuthenticatorAssertionResponse;
-    const { email } = await passkeyRequest('/verify', { ticket, credential: {
+    const verified = await passkeyRequest('/verify', { ticket, credential: {
       id: key.id, rawId: encode(key.rawId), type: key.type,
       response: {
         clientDataJSON: encode(answer.clientDataJSON), authenticatorData: encode(answer.authenticatorData),
         signature: encode(answer.signature), userHandle: answer.userHandle ? encode(answer.userHandle) : null,
       },
-    } });
-    return email;
+    } }).catch((error: unknown) => {
+      if (error instanceof UnknownPasskeyError) signalUnknown(key.id);
+      throw error;
+    });
+    signalAccepted(verified);
+    return verified.email;
   } catch (error) { throw describe(error); }
 }

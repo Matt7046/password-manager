@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { storage } from '@/src/utils/storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { api, passkeyRequest } from '../services/api';
+import { signalAccepted, signalRevoked } from '../utils/passkeySignals';
 
 interface AuthContextType {
   isAuthenticated: boolean;
@@ -113,7 +114,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string) => {
     try {
       await api.login(email, password);
-      if (Platform.OS === 'web') setIsBiometricEnabled((await passkeyRequest()).enabled);
+      if (Platform.OS === 'web') {
+        const keys = await passkeyRequest();
+        setIsBiometricEnabled(keys.enabled);
+        signalAccepted(keys);
+      }
       nativeSecret.current = Platform.OS === 'web' ? null : password;
       setUserEmail(email);
       setIsAuthenticated(true);
@@ -156,7 +161,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const disableBiometric = async (confirmation?: string) => {
     if (Platform.OS === 'web') {
-      await passkeyRequest('/revoke', { master_password: confirmation });
+      const revoked = await passkeyRequest('/revoke', { master_password: confirmation });
+      signalRevoked(revoked);
       setIsBiometricEnabled(false);
       return;
     }

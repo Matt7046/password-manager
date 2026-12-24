@@ -1,5 +1,5 @@
 import { Alert as SessionAlert } from 'react-native';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -47,9 +47,11 @@ export default function Home() {
   const [keyPanel, setKeyPanel] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
+  const keyInFlight = useRef(false);
   const closeKeyPanel = () => { setConfirmation(''); setKeyPanel(false); };
   const submitPasskey = async (remove: boolean) => {
-    if (keyBusy || !confirmation) return;
+    if (keyInFlight.current || !confirmation) return;
+    keyInFlight.current = true;
     setKeyBusy(true);
     try {
       if (remove) await disableBiometric(confirmation);
@@ -60,7 +62,7 @@ export default function Home() {
     } catch (error: any) {
       setConfirmation('');
       showAlert('Passkey', error.message);
-    } finally { setKeyBusy(false); }
+    } finally { keyInFlight.current = false; setKeyBusy(false); }
   };
   const isWeb = Platform.OS === 'web';
 

@@ -186,11 +186,16 @@ export const api = {
   },
 };
 
+export class UnknownPasskeyError extends Error {}
+
 export async function passkeyRequest(path = '', data?: object) {
   const response = await sessionFetch(API_URL + '/auth/passkeys' + path, data ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   } : undefined);
   const result = await response.json();
+  if (path === '/verify' && response.status === 400 && result.code === 'unknown_credential') {
+    throw new UnknownPasskeyError(result.detail);
+  }
   if (!response.ok) throw new Error(result.detail || 'Richiesta passkey non riuscita.');
   return result;
 }

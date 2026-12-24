@@ -4,6 +4,8 @@ from secrets import token_bytes, token_urlsafe
 from time import monotonic
 
 from fastapi import HTTPException, Response
+from fastapi.responses import JSONResponse
+from pymongo import ReturnDocument
 from pydantic import BaseModel, Field
 from webauthn import (
     generate_authentication_options, generate_registration_options, options_to_json,
@@ -35,6 +37,14 @@ def denied():
     return HTTPException(400, "Passkey non valida o richiesta scaduta. Riprova.")
 
 
+def accepted_credentials(row):
+    """Authenticated clients only. Keep complete lists separate for each user handle."""
+    groups = {}
+    for key in row.get("passkeys", []):
+        groups.setdefault(key["handle"], []).append(key["id"])
+    return {"enabled": bool(groups), "accepted": groups}
+
+
 def attach_passkeys(router, db, sessions, authenticate_user):
     pending = OrderedDict()
 
@@ -55,8 +65,8 @@ def attach_passkeys(router, db, sessions, authenticate_user):
     @router.get("/auth/passkeys")
     async def status():
         owner = sessions.require()
-        row = await db.users.find_one({"email": owner}, {"passkeys.id": 1})
-        return {"enabled": bool(row and row.get("passkeys"))}
+        row = await db.users.find_one({"email": owner}, {"passkeys.id": 1, "passkeys.handle": 1})
+        return accepted_credentials(row or {})
 
     @router.post("/auth/passkeys/create")
     async def create(body: Confirmation):
@@ -65,7 +75,21 @@ def attach_passkeys(router, db, sessions, authenticate_user):
         keys = user.get("passkeys", [])
         if len(keys) >= MAX_KEYS:
             raise HTTPException(409, "Limite di passkey raggiunto. Revocale prima di riprovare.")
-        handle = base64url_to_bytes(keys[0]["handle"]) if keys else token_bytes(32)
+        # A handle identifies the account, even after its last key is revoked.
+        # Adopt the original handle on older accounts. Two devices enrolling at
+        # the same time must receive the same value.
+        saved = user.get("passkey_handle")
+        if not saved:
+            candidate = keys[0]["handle"] if keys else bytes_to_base64url(token_bytes(32))
+            row = await db.users.find_one_and_update(
+                {"_id": user["_id"]},
+                [{"$set": {"passkey_handle": {"$ifNull": ["$passkey_handle", candidate]}}}],
+                projection={"passkey_handle": 1}, return_document=ReturnDocument.AFTER,
+            )
+            if not row:
+                raise denied()
+            saved = row["passkey_handle"]
+        handle = base64url_to_bytes(saved)
         options = generate_registration_options(
             rp_id=RP, rp_name="Password Manager", user_id=handle, user_name=owner,
             authenticator_selection=AuthenticatorSelectionCriteria(
@@ -94,14 +118,16 @@ def attach_passkeys(router, db, sessions, authenticate_user):
             raise denied()
         key = {"id": cid, "handle": handle, "key": verified.credential_public_key,
                "counter": verified.sign_count}
-        result = await db.users.update_one(
-            {"_id": uid, "email": owner, "passkeys.id": {"$ne": cid},
+        result = await db.users.find_one_and_update(
+            {"_id": uid, "email": owner, "passkey_handle": handle, "passkeys.id": {"$ne": cid},
              f"passkeys.{MAX_KEYS - 1}": {"$exists": False}},
             {"$push": {"passkeys": key}},
+            projection={"passkeys.id": 1, "passkeys.handle": 1},
+            return_document=ReturnDocument.AFTER,
         )
-        if result.modified_count != 1:
+        if not result:
             raise denied()
-        return {"enabled": True}
+        return accepted_credentials(result)
 
     @router.post("/auth/passkeys/options")
     async def options():
@@ -113,9 +139,16 @@ def attach_passkeys(router, db, sessions, authenticate_user):
         cid = body.credential.get("id")
         if not isinstance(cid, str) or not 1 <= len(cid) <= 1400:
             raise denied()
+        if body.credential.get("type") != "public-key" or body.credential.get("rawId") != cid:
+            raise denied()
         user = await db.users.find_one({"passkeys.id": cid}, {"email": 1, "passkeys": 1})
         if not user:
-            raise denied()
+            # Only a missing ID can signal that a credential is obsolete.
+            # Expired tickets, bad assertions and transport errors must stay distinct.
+            return JSONResponse(status_code=400, content={
+                "code": "unknown_credential",
+                "detail": "Passkey non più registrata. Scegli un’altra voce o usa la password master.",
+            })
         key = next(k for k in user["passkeys"] if k["id"] == cid)
         try:
             verified = verify_authentication_response(
@@ -128,20 +161,30 @@ def attach_passkeys(router, db, sessions, authenticate_user):
                 raise denied()
         except Exception:
             raise denied() from None
-        result = await db.users.update_one(
+        result = await db.users.find_one_and_update(
             {"_id": user["_id"], "passkeys": {"$elemMatch": {"id": cid, "counter": key["counter"]}}},
             {"$set": {"passkeys.$.counter": verified.new_sign_count}},
+            projection={"passkeys.id": 1, "passkeys.handle": 1},
+            return_document=ReturnDocument.AFTER,
         )
-        if result.matched_count != 1:
+        if not result:
             raise denied()
         sessions.issue(response, user["email"])
-        return {"email": user["email"]}
+        return {"email": user["email"], **accepted_credentials(result)}
 
     @router.post("/auth/passkeys/revoke")
     async def revoke(body: Confirmation, response: Response):
         owner = sessions.require()
         user = await authenticate_user(owner, body.master_password)
-        await db.users.update_one({"_id": user["_id"]}, {"$unset": {"passkeys": ""}})
+        row = await db.users.find_one_and_update(
+            {"_id": user["_id"], "email": owner},
+            [{"$set": {"passkey_handle": {"$ifNull": [
+                "$passkey_handle", {"$arrayElemAt": ["$passkeys.handle", 0]}
+            ]}}}, {"$unset": "passkeys"}],
+            projection={"passkeys.handle": 1}, return_document=ReturnDocument.BEFORE,
+        )
+        if not row:
+            raise denied()
         sessions.revoke_user(owner)
         sessions.issue(response, owner)
-        return {"enabled": False}
+        return {"enabled": False, "revokedHandles": list({k["handle"] for k in row.get("passkeys", [])})}
