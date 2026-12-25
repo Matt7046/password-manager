@@ -367,7 +367,7 @@ async def verify_otp_reset(request: VerifyOTPResetRequest):
         {"_id": record["_id"], "recovery_proof": record["recovery_proof"],
          "recovery_sent": record["recovery_sent"], "recovery_until": {"$gt": datetime.utcnow()}},
         {"$set": {"master_password": hashed_password},
-         "$unset": {"passkeys": "", "recovery_proof": "", "recovery_tries": "", "recovery_until": ""}},
+         "$unset": {"passkeys": "", "device_digest": "", "device_until": "", "recovery_proof": "", "recovery_tries": "", "recovery_until": ""}},
     )
     if result.modified_count != 1:
         raise HTTPException(400, "Codice non valido o scaduto")

@@ -1,3 +1,4 @@
+import { enrollDevice, forgetDevice, unlockDevice, removeLegacySecrets } from '@/src/utils/deviceUnlock';
 import { Platform } from 'react-native';
 import { currentUser, revokeSession, onExpiry } from '@/src/services/api';
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
@@ -92,7 +93,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const checkBiometricEnabled = async () => {
     try {
-      const enabled = await storage.getItem<string>('biometric_enabled', 'false');
+      await removeLegacySecrets();
+      await storage.removeItem('biometric_enabled');
+      const enabled = await storage.getItem<string>('biometric_enabled_v2', 'false');
       setIsBiometricEnabled(enabled === 'true');
     } catch (error) {
       console.error('Error checking biometric:', error);
@@ -129,6 +132,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     await revokeSession();
+    setUserEmail('');
     nativeSecret.current = null;
     setIsAuthenticated(false);
   };
@@ -149,9 +153,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const isEnrolled = await LocalAuthentication.isEnrolledAsync();
 
     if (hasHardware && isEnrolled) {
-      await storage.secureSet('master_password', nativeSecret.current);
-      await storage.secureSet('user_email', userEmail);
-      await storage.setItem('biometric_enabled', 'true');
+      await enrollDevice(nativeSecret.current);
+      nativeSecret.current = null;
+      await storage.setItem('biometric_enabled_v2', 'true');
       setIsBiometricEnabled(true);
       return;
     }
@@ -167,9 +171,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsBiometricEnabled(revoked.enabled);
       return;
     }
-    await storage.secureSet('master_password', '');
-    await storage.secureSet('user_email', '');
-    await storage.setItem('biometric_enabled', 'false');
+    await forgetDevice(true);
+    await storage.setItem('biometric_enabled_v2', 'false');
     setIsBiometricEnabled(false);
   };
 
@@ -188,42 +191,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsAuthenticated(true);
         return;
       }
-      const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-
-      let verified = false;
-
-      if (hasHardware && isEnrolled) {
-        const result = await LocalAuthentication.authenticateAsync({
-          promptMessage: 'Sblocca Password Manager',
-          fallbackLabel: 'Usa Password Master',
-        });
-        verified = result.success;
-      }
-
-      if (!verified) {
-        throw new Error('Autenticazione biometrica fallita o annullata');
-      }
-
-      const savedPassword = await storage.secureGet('master_password', null);
-      const savedEmail = await storage.secureGet('user_email', null);
-      if (savedPassword && savedEmail) {
-        try {
-          await login(savedEmail, savedPassword);
-        } catch (error) {
-          await storage.secureSet('master_password', '');
-          await storage.secureSet('user_email', '');
-          await storage.setItem('biometric_enabled', 'false');
-          setIsBiometricEnabled(false);
-          throw new Error(
-            'La password è stata cambiata. Accedi con la nuova password master e ri-abilita la biometrica.',
-          );
-        }
-      } else {
-        await storage.setItem('biometric_enabled', 'false');
+      const email = await unlockDevice();
+      if (!email) {
+        await forgetDevice(false);
+        await storage.setItem('biometric_enabled_v2', 'false');
         setIsBiometricEnabled(false);
-        throw new Error('Nessuna credenziale salvata. Accedi con la password master.');
+        throw new Error('Credenziale salvata scaduta o revocata. Usa la password master.');
       }
+      nativeSecret.current = null;
+      setUserEmail(email);
+      setIsAuthenticated(true);
     })();
 
     biometricAuthInFlight.current = authPromise;

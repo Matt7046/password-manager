@@ -78,3 +78,22 @@ npx expo start
 - Repo **Password Manager** (compose, nginx conf, bat, codice)
 - **Non** `.env`, certificati `.pem`, `deploy/config.bat`
 - Nuove app / vhost edge: repo **colorsdev-site** (`nginx/apps/`), non Activity Manager
+
+### Sblocco nativo e revoca
+
+Al primo avvio della versione aggiornata l'app nativa rimuove le vecchie
+credenziali locali. Accedi con la master e riattiva la biometria solo su un
+telefono personale protetto. L'abilitazione richiede la biometria forte del
+dispositivo e sostituisce la credenziale nativa precedente per questo account.
+L'app affida a SecureStore un valore casuale protetto dalla biometria. Il server
+ne conserva l'impronta per un massimo di 30 giorni. Al termine accedi di nuovo
+con la password e riabilita lo sblocco.
+
+Esci chiude la sessione corrente. Per revocare anche l'accesso rapido, disabilita
+la biometria nell'app oppure apri **Dati** sul web, conferma la master e scegli
+**Chiudi le altre sessioni e revoca lo sblocco nativo**. Cambiare la master
+revoca lo sblocco nativo e le altre sessioni. Le passkey web eventualmente
+registrate in Password Manager si gestiscono separatamente.
+
+Per aggiornare, installa prima l'API e poi i client. I vecchi client nativi
+potrebbero ancora usare la modalità precedente fino al loro aggiornamento.

@@ -218,7 +218,9 @@ export default function Home() {
     if (isBiometricEnabled) {
       handleDisableBiometric();
     } else {
-      handleEnableBiometric();
+      showConfirm('Abilitare lo sblocco biometrico?',
+        'Il dispositivo protegge una credenziale per 30 giorni. Sostituisce lo sblocco nativo precedente e puoi revocarla anche dal web.',
+        handleEnableBiometric, 'Abilita');
     }
   };
 
